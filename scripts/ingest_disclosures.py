@@ -94,15 +94,22 @@ def candidates(src: dict) -> list:
     follow = (lambda u: on_site(u) and any(t in u.lower() for t in follow_terms)) if follow_terms else on_site
     links = pc.crawl_with_fallback(src["start_urls"], follow, wanted, max_pages=int(src.get("max_pages", 25)),
                                    depth=int(src.get("depth", 2)))
-    found = []
+    prefer = [w.lower() for w in src.get("prefer_words", [])]
+    found, near = [], []
     for u, v in links.items():
         if not wanted(u, v):
+            if any(k in f"{u} {v['text']}".lower() for k in kws) and pc.file_ext(u) not in ("pdf", "jpg", "png"):
+                near.append(u)
             continue
         period = pc.guess_period(f"{v['text']} {u}")
         if int(period[:4]) and int(period[:4]) < min_year:
             continue
-        found.append((period, u, v["text"]))
+        score = sum(1 for w in prefer if w in f"{u} {v['text']}".lower())
+        found.append((score, period, u, v["text"]))
     found.sort(reverse=True)
+    found = [(p, u, t) for _, p, u, t in found]
+    if not found and near:
+        log.info(f"{src['name']}: no PDF links matched; pages/links that matched keywords: {near[:5]}")
     log.info(f"{src['name']}: {len(found)} candidate document(s)")
     for p, u, t in found[:10]:
         log.info(f"  [{p}] {t[:70]} | {u}")
@@ -116,6 +123,34 @@ def company_key(name: str) -> str:
     """'Oando PLC', 'OANDO Plc.' -> 'oando'. Used to keep one stake per company per block."""
     k = re.sub(_SUFFIXES, "", (name or "").lower())
     return re.sub(r"[^a-z0-9]", "", k)
+
+
+def period_from_label(label: str, start, end):
+    """Fill missing start/end dates from labels like '9M 2026', 'H1 2026', 'Q3 2026', 'FY 2025', '2025'.
+    Returns (start, end, note)."""
+    import calendar
+    t = (label or "").upper().replace(" ", "")
+    m = re.search(r"(?:FY)?((?:19|20)\d{2})", t)
+    year = int(m.group(1)) if m else (int(end[:4]) if end else None)
+    if not year:
+        return start, end, None
+    months = None
+    if (n := re.search(r"(\d{1,2})M", t)):
+        months = (1, int(n.group(1)))                     # 9M = Jan to Sep
+    elif (h := re.search(r"H([12])", t)):
+        months = (1, 6) if h.group(1) == "1" else (7, 12)
+    elif (q := re.search(r"Q([1-4])", t)):
+        k = int(q.group(1)); months = (3 * k - 2, 3 * k)
+    elif re.fullmatch(r"(FY)?(19|20)\d{2}", t):
+        months = (1, 12)
+    if not months or not 1 <= months[0] <= months[1] <= 12:
+        return start, end, None
+    s = f"{year}-{months[0]:02d}-01"
+    e = f"{year}-{months[1]:02d}-{calendar.monthrange(year, months[1])[1]:02d}"
+    note = None
+    if not start or not end:
+        note = f"period dates derived from label '{label}'"
+    return start or s, end or e, note
 
 
 def build_items(out: dict, assets: list, text: str, url: str, sha: str, src: dict) -> list:
@@ -141,6 +176,11 @@ def build_items(out: dict, assets: list, text: str, url: str, sha: str, src: dic
                                  numbers=[p.get(k) for k in ("oil_value", "gas_value", "boe_value")])
             if ok is False:
                 continue
+            p["period_start"], p["period_end"], period_note = period_from_label(
+                p.get("period_label"), p.get("period_start"), p.get("period_end"))
+            if not p["period_start"] or not p["period_end"]:
+                log.warning(f"  {title}: skipped production '{p.get('period_label')}' (period dates unknown)")
+                continue
             days = units.period_days(start=p.get("period_start"), end=p.get("period_end"))
             oil, oil_note = units.to_daily(p.get("oil_value"), p.get("oil_unit"), units.OIL_UNITS, days)
             gas, gas_note = units.to_daily(p.get("gas_value"), p.get("gas_unit"), units.GAS_UNITS, days)
@@ -154,10 +194,11 @@ def build_items(out: dict, assets: list, text: str, url: str, sha: str, src: dic
                                   "oil_bpd": oil, "gas_mmscf_d": gas, "boepd": boe,
                                   "values_as_printed": {k: p.get(k) for k in ("oil_value", "oil_unit", "gas_value",
                                                                               "gas_unit", "boe_value", "boe_unit") if p.get(k) is not None},
-                                  "conversion_notes": "; ".join(n for n in (oil_note, gas_note, boe_note) if n) or None,
+                                  "conversion_notes": "; ".join(n for n in (oil_note, gas_note, boe_note, period_note) if n) or None,
                                   "evidence": p.get("evidence"), "evidence_verified": ok, "suggested_grade": "B"},
                 "source_url": url,
-                "dedupe_key": pc.make_key("blockprod", sha, title, p.get("period_label"), p.get("basis"), oil, gas, boe)}))
+                "dedupe_key": pc.make_key("blockprod2", sha, title, p.get("period_label"), p["period_start"],
+                                          p["period_end"], p.get("basis"), oil, gas, boe)}))
         for u in a.get("updates") or []:
             ok = pc.verified(text, u.get("evidence"))
             if ok is False:
