@@ -97,6 +97,11 @@ SESSION.headers.update(HTTP_HEADERS)
 
 
 INSECURE_HOSTS = set()  # hosts with broken certificate chains, allowed explicitly in sources.json
+try:
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+except Exception:
+    pass
 
 
 def fetch(url: str, attempts: int = 3, timeout: int = 60) -> requests.Response:
@@ -412,6 +417,20 @@ def make_key(*parts) -> str:
     return hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()
 
 
+def portal_reachable() -> tuple:
+    """(ok, message). A 401/403/404/405 means the app answered; 5xx or a network error means it did not."""
+    url = APP_INGESTION_URL.rstrip("/") + "/seen"
+    try:
+        r = SESSION.get(url, params={"dedupe_key": "connectivity-check"},
+                        headers={"x-ingestion-key": INGESTION_SECRET_KEY}, timeout=30)
+    except requests.RequestException as e:
+        return False, f"could not connect ({e.__class__.__name__})"
+    if r.status_code >= 500:
+        hint = " (Cloudflare 1016: the address no longer resolves; update APP_INGESTION_URL)" if "1016" in r.text else ""
+        return False, f"HTTP {r.status_code}: {r.text[:120].strip()}{hint}"
+    return True, f"HTTP {r.status_code}"
+
+
 def adapt_types(chunk: list, response) -> bool:
     """If the portal rejected fields only because of their type, convert them and allow a retry:
     true/false or numbers where text is expected become text; empty values where text is expected are removed."""
@@ -419,17 +438,26 @@ def adapt_types(chunk: list, response) -> bool:
         issues = response.json().get("issues") or []
     except ValueError:
         return False
-    to_text, to_drop = set(), set()
+    to_text, to_drop, enum_fix = set(), set(), {}
     for i in issues:
         path, msg = i.get("path") or [], str(i.get("message", ""))
+        if len(path) == 3 and path[1] == "proposed_data" and "Invalid enum value" in msg:
+            options = re.findall(r"'([^']+)'", msg.split("received")[0])
+            enum_fix[(path[0], path[2])] = "other" if "other" in options else None
+            continue
         if len(path) == 3 and path[1] == "proposed_data" and "Expected string" in msg:
             if "received null" in msg or "received undefined" in msg:
                 to_drop.add(path[2])
             elif "received boolean" in msg or "received number" in msg:
                 to_text.add(path[2])
-    if not (to_text or to_drop) or len(issues) == 0:
+    for (row, field), replacement in enum_fix.items():
+        if row < len(chunk) and replacement:
+            pd_ = chunk[row]["proposed_data"]
+            pd_.setdefault(f"{field}_as_printed", pd_.get(field))
+            pd_[field] = replacement
+    if not (to_text or to_drop or any(enum_fix.values())) or len(issues) == 0:
         return False
-    key = (frozenset(to_text), frozenset(to_drop))
+    key = (frozenset(to_text), frozenset(to_drop), frozenset(enum_fix))
     if getattr(adapt_types, "_last", None) == key:   # same fix already tried: give up
         return False
     adapt_types._last = key
@@ -447,10 +475,60 @@ def adapt_types(chunk: list, response) -> bool:
     return True
 
 
+DATE_FIELDS = {"as_of", "award_date", "expiry_date", "effective_date", "published_at", "period_start", "period_end",
+               "incident_date", "report_period_end", "spud_date", "completion_date", "retrieved_date"}
+_MONTH_NUM = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+                                          "nov", "dec"], 1)}
+
+
+def normalise_date(value):
+    """'1ST NOVEMBER 2026', '1 Nov, 2026', 'November 1, 2026', '01/11/2026' (day first), '2026-11-01T00:00'
+    -> '2026-11-01'. 'November 2026' -> '2026-11-01'. Anything unreadable is returned unchanged."""
+    import calendar
+    if not isinstance(value, str) or not value.strip():
+        return value
+    v = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        return v
+    if (m := re.match(r"^(\d{4}-\d{2}-\d{2})[T ]", v)):
+        return m.group(1)
+    t = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", v.lower()).replace(",", " ").replace(".", " ")
+    t = re.sub(r"\s+", " ", t).strip()
+
+    def ok(y, mo, d):
+        try:
+            if 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1] and 1900 <= y <= 2100:
+                return f"{y:04d}-{mo:02d}-{d:02d}"
+        except Exception:
+            pass
+        return None
+    if (m := re.fullmatch(r"(\d{1,2}) ([a-z]+) (\d{4})", t)) and m.group(2)[:3] in _MONTH_NUM:
+        return ok(int(m.group(3)), _MONTH_NUM[m.group(2)[:3]], int(m.group(1))) or value
+    if (m := re.fullmatch(r"([a-z]+) (\d{1,2}) (\d{4})", t)) and m.group(1)[:3] in _MONTH_NUM:
+        return ok(int(m.group(3)), _MONTH_NUM[m.group(1)[:3]], int(m.group(2))) or value
+    if (m := re.fullmatch(r"([a-z]+) (\d{4})", t)) and m.group(1)[:3] in _MONTH_NUM:
+        return ok(int(m.group(2)), _MONTH_NUM[m.group(1)[:3]], 1) or value
+    if (m := re.fullmatch(r"(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})", t)):      # Nigerian style: day first
+        return ok(int(m.group(3)), int(m.group(2)), int(m.group(1))) or value
+    if (m := re.fullmatch(r"(\d{4})[/\-](\d{1,2})[/\-](\d{1,2})", t)):
+        return ok(int(m.group(1)), int(m.group(2)), int(m.group(3))) or value
+    return value
+
+
+def _normalise_dates(data: dict) -> None:
+    for k, v in list(data.items()):
+        if k in DATE_FIELDS and isinstance(v, str):
+            data[k] = normalise_date(v)
+        elif k == "fields" and isinstance(v, dict):
+            _normalise_dates(v)
+
+
 def post_staging(target_table: str, items: list, collector: str, attempts: int = 3) -> int:
     """items: [{"proposed_data": {...}, "source_url": str, "dedupe_key": str}]"""
     if not items:
         return 0
+    for it in items:
+        _normalise_dates(it["proposed_data"])
     payload = [{
         "target_table": target_table,
         "proposed_data": it["proposed_data"],

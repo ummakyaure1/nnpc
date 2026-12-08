@@ -158,7 +158,7 @@ def process_report(url: str, scope: str) -> tuple:
             continue
         assets.append({"proposed_data": {**common, "fields": fields, "as_printed": as_printed,
                                          "null_means": "not stated; keep current value"},
-                       "source_url": url, "dedupe_key": pc.make_key("asset", sha, title, sorted(fields.items()))})
+                       "source_url": url, "dedupe_key": pc.make_key("asset2", sha, title, sorted(fields.items()))})
         listed = [p for p in (row.get("partners") or []) if p.get("company")]
         op = (row.get("operator") or "").strip()
         if op and not any(p["company"].strip().lower() == op.lower() for p in listed):
@@ -169,7 +169,7 @@ def process_report(url: str, scope: str) -> tuple:
                                                "is_operator": bool(row.get("operator")) and
                                                p["company"].strip().lower() == str(row.get("operator")).strip().lower()},
                              "source_url": url,
-                             "dedupe_key": pc.make_key("partner", sha, title, p["company"].strip().lower(),
+                             "dedupe_key": pc.make_key("partner2", sha, title, p["company"].strip().lower(),
                                                        p.get("interest_pct"))})
     return assets, partners
 
