@@ -19,6 +19,7 @@ COLLECTORS = {
     "rigs": "ingest_rigs",          # NUPRC rig disposition: current drilling by block
     "annual": "ingest_annual",      # NUPRC yearly gas and operational reports: field/company figures
     "disclosures": "ingest_disclosures",  # operator results and NEITI: ownership and block production
+    "research": "ingest_research",  # AI web research with sources: status, operator, shares, events
     "reference": "ingest_reference",  # map files dropped in data/reference/
 }
 
@@ -28,11 +29,20 @@ def main() -> int:
     ap.add_argument("--collectors", default="all")
     names = [c.strip().lower() for c in ap.parse_args().collectors.split(",") if c.strip()]
     if not names or "all" in names:
-        names = list(COLLECTORS)
+        names = [n for n in COLLECTORS if n != "research"]  # research has its own monthly slot and cost cap
     unknown = [n for n in names if n not in COLLECTORS]
     if unknown:
         pc.log.error(f"Unknown collector(s): {unknown}. Choose from {list(COLLECTORS)} or 'all'.")
         return 1
+
+    if not pc.DRY_RUN:
+        ok, msg = pc.portal_reachable()
+        if not ok:
+            pc.log.error(f"The Chrome IQ portal cannot be reached at APP_INGESTION_URL: {msg}. "
+                         "Nothing was collected, so no AI usage was spent. Fix the address and re-run.")
+            pc.write_summary(f"### Run stopped\n- Portal unreachable: {msg}\n- No collectors ran.")
+            return 1
+        pc.log.info(f"Portal reachable ({msg}).")
 
     results = {}
     for name in names:
