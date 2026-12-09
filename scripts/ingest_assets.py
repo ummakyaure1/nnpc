@@ -19,14 +19,29 @@ COLLECTOR = "assets"
 
 STATUS_MAP = {"produc": "producing", "develop": "development", "explor": "exploration", "shut": "shut_in",
               "relinqu": "relinquished", "revok": "revoked", "conver": "under_conversion"}
-TERRAIN_MAP = {"deep": "deep_offshore", "shallow": "shallow_offshore", "swamp": "swamp", "land": "onshore",
-               "onshore": "onshore", "inland": "frontier_inland", "frontier": "frontier_inland", "offshore": "shallow_offshore"}
+# Plain "offshore" is deliberately not mapped: it does not say shallow or deep, and must not overwrite the
+# map-derived depth class. It travels as terrain_as_printed instead.
+TERRAIN_MAP = {"deep": "deep_offshore", "shallow": "shallow_offshore", "continental shelf": "shallow_offshore",
+               "swamp": "swamp", "land": "onshore", "onshore": "onshore", "inland": "frontier_inland",
+               "frontier": "frontier_inland", "anambra": "frontier_inland", "benue": "frontier_inland",
+               "chad": "frontier_inland", "sokoto": "frontier_inland", "bida": "frontier_inland"}
 # Register fields the portal accepts on approval (anything else is sent under "as_printed").
 REGISTER_FIELDS = {"title_type", "contract_type", "status", "area_km2", "terrain", "basin", "state", "lga",
                    "award_date", "expiry_date", "water_depth_min_m", "water_depth_max_m", "crude_grade", "export_stream"}
 
-CONTRACT_MAP = {"psc": "PSC", "production sharing": "PSC", "jv": "JV", "joint venture": "JV",
-                "service": "service_contract", "sole": "sole_risk", "marginal": "marginal_field"}
+CONTRACT_MAP = {"production sharing": "PSC", "joint venture": "JV", "service": "service_contract",
+                "sole": "sole_risk", "marginal": "marginal_field", "indigenous": "sole_risk"}
+# Abbreviations NUPRC prints in its concession report, matched as whole words only.
+CONTRACT_ABBREV = {"psc": "PSC", "jv": "JV", "jva": "JV", "sr": "sole_risk", "sc": "service_contract",
+                   "rsc": "service_contract", "mf": "marginal_field", "mfa": "marginal_field"}
+
+
+def map_contract(value):
+    tokens = set(re.findall(r"[a-z]+", (value or "").lower()))
+    for abbrev, out in CONTRACT_ABBREV.items():
+        if abbrev in tokens:
+            return out
+    return _map(value, CONTRACT_MAP)
 
 TITLES_TOOL = {
     "name": "record_titles",
@@ -48,6 +63,10 @@ TITLES_TOOL = {
                 "area_km2": {"type": ["number", "null"], "description": "Only if printed in km2."},
                 "terrain": {"type": ["string", "null"], "description": "As printed (onshore, swamp, deep offshore...)."},
                 "basin": {"type": ["string", "null"]},
+                "field_names": {"type": "array", "items": {"type": "string"},
+                                "description": "Field name(s) printed for this row, e.g. 'Olua'. Empty if none."},
+                "parent_title": {"type": ["string", "null"],
+                                 "description": "Parent licence printed for this row (e.g. 'OML 25'), or null."},
                 "state": {"type": ["string", "null"]},
                 "award_date": {"type": ["string", "null"], "description": "YYYY-MM-DD if printed."},
                 "expiry_date": {"type": ["string", "null"], "description": "YYYY-MM-DD if printed."},
@@ -103,7 +122,7 @@ def process_report(url: str, scope: str) -> tuple:
     sha = hashlib.sha256(pdf).hexdigest()
     if pc.already_seen(source_sha256=sha):
         log.info(f"  already received this exact report (sha256 {sha[:12]}...); skipping.")
-        return [], []
+        return [], [], []
     focus = ("Only record rows for these titles: " + ", ".join(pc.TARGET_ASSETS)) if scope == "pilots" \
         else "Record every licence row."
     out = {"report_title": None, "as_of": None, "rows": []}
@@ -122,7 +141,7 @@ def process_report(url: str, scope: str) -> tuple:
             out["rows"].append(row)
     log.info(f"  report: {out.get('report_title')} | as of {out.get('as_of')} | {len(out['rows'])} row(s)")
 
-    assets, partners = [], []
+    assets, partners, aliases = [], [], []
     for row in out.get("rows") or []:
         title = pc.normalise_title(row.get("title_number"))
         if not title or (scope == "pilots" and title not in pc.TARGET_ASSETS):
@@ -136,7 +155,7 @@ def process_report(url: str, scope: str) -> tuple:
             "title_type": title.split()[0],
             "title_type_as_printed": row.get("title_type"),
             "operator": row.get("operator"),
-            "contract_type": _map(row.get("contract_type"), CONTRACT_MAP),
+            "contract_type": map_contract(row.get("contract_type")),
             "contract_type_as_printed": row.get("contract_type"),
             "status": _map(row.get("status"), STATUS_MAP),
             "status_as_printed": row.get("status"),
@@ -144,6 +163,8 @@ def process_report(url: str, scope: str) -> tuple:
             "terrain": _map(row.get("terrain"), TERRAIN_MAP),
             "terrain_as_printed": row.get("terrain"),
             "basin": row.get("basin"), "state": row.get("state"),
+            "parent_title_as_printed": row.get("parent_title"),
+            "field_names_as_printed": ", ".join(row.get("field_names") or []) or None,
             "award_date": row.get("award_date"), "expiry_date": row.get("expiry_date"),
         }
         fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
@@ -159,6 +180,17 @@ def process_report(url: str, scope: str) -> tuple:
         assets.append({"proposed_data": {**common, "fields": fields, "as_printed": as_printed,
                                          "null_means": "not stated; keep current value"},
                        "source_url": url, "dedupe_key": pc.make_key("asset2", sha, title, sorted(fields.items()))})
+        for fname in row.get("field_names") or []:
+            fname = re.sub(r"\s+", " ", str(fname)).strip(" -.,")
+            if len(re.sub(r"[^A-Za-z]", "", fname)) < 3:
+                continue
+            aliases.append({"proposed_data": {"title_number": title, "is_target_asset": title in pc.TARGET_ASSETS,
+                                              "alias": fname, "alias_type": "field", "ambiguous": False,
+                                              "as_of": out.get("as_of"), "evidence": row.get("evidence"),
+                                              "source": {"publisher": "NUPRC", "title": out.get("report_title"),
+                                                         "url": url, "licensed": False},
+                                              "suggested_grade": "A"},
+                            "source_url": url, "dedupe_key": pc.make_key("alias", title, fname.lower())})
         listed = [p for p in (row.get("partners") or []) if p.get("company")]
         op = (row.get("operator") or "").strip()
         if op and not any(p["company"].strip().lower() == op.lower() for p in listed):
@@ -171,7 +203,7 @@ def process_report(url: str, scope: str) -> tuple:
                              "source_url": url,
                              "dedupe_key": pc.make_key("partner2", sha, title, p["company"].strip().lower(),
                                                        p.get("interest_pct"))})
-    return assets, partners
+    return assets, partners, aliases
 
 
 def main() -> int:
@@ -185,10 +217,11 @@ def main() -> int:
     if pc.DRY_RUN:
         log.info("DRY_RUN: discovery only.")
         return 0
-    all_assets, all_partners, failures = [], [], 0
+    all_assets, all_partners, all_aliases, failures = [], [], [], 0
     for url in reports:
         try:
-            a, p = process_report(url, cfg.get("scope", "pilots"))
+            a, p, al = process_report(url, cfg.get("scope", "pilots"))
+            all_aliases += al
             all_assets += a
             all_partners += p
         except Exception as e:
@@ -196,10 +229,14 @@ def main() -> int:
             log.warning(f"Failed on {url}: {e}")
     pc.post_staging("assets", all_assets, COLLECTOR)
     pc.post_staging("asset_partners", all_partners, COLLECTOR)
+    try:
+        pc.post_staging("asset_alias", list({a["dedupe_key"]: a for a in all_aliases}.values()), COLLECTOR)
+    except Exception as e:  # field names are a bonus; never fail the register run because of them
+        log.warning(f"Could not send {len(all_aliases)} field name(s): {e}")
     found = sorted({a["proposed_data"]["title_number"] for a in all_assets})
     missing = [t for t in pc.TARGET_ASSETS if t not in found]
     pc.write_summary(f"### Licence register\n- Reports read: {len(reports) - failures}/{len(reports)}\n"
-                     f"- Title proposals: {len(all_assets)}; partner proposals: {len(all_partners)}\n"
+                     f"- Title proposals: {len(all_assets)}; partner proposals: {len(all_partners)}; field names: {len(all_aliases)}\n"
                      f"- Pilot titles not found in these reports: {', '.join(missing) or 'none'}")
     log.info(f"Pilot titles found: {found or 'none'}; not found: {missing or 'none'}")
     return 1 if failures == len(reports) else 0
