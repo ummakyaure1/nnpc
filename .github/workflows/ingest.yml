@@ -5,13 +5,14 @@ on:
     - cron: '0 5 * * *'    # daily 06:00 WAT: news bulletin
     - cron: '0 6 * * 1'    # Mondays 07:00 WAT: NUPRC production, NOSDRA spills, NMDPRA, rigs, company disclosures
     - cron: '0 7 1 * *'    # 1st of each month 08:00 WAT: licence register (all titles) + NUPRC annual reports
+    - cron: '0 7 15 * *'   # 15th of each month 08:00 WAT: AI web research (capped)
   push:
     branches: [main]
-    paths: ['data/reference/**']   # map files dropped into the repo
+    paths: ['data/reference/**', 'data/documents/**']
   workflow_dispatch:
     inputs:
       collectors:
-        description: 'Collectors to run: all, or a comma list of nuprc, nosdra, nmdpra, rigs, annual, disclosures, news, assets, reference'
+        description: 'Collectors to run: all, or a comma list of nuprc, nosdra, nmdpra, rigs, annual, disclosures, research, news, assets, reference'
         required: false
         default: 'all'
       dry_run:
@@ -69,14 +70,15 @@ jobs:
           REQUESTED: ${{ inputs.collectors }}
         run: |
           case "$EVENT" in
-            push)              LIST="reference" ;;
+            push)              LIST="reference,disclosures" ;;
             workflow_dispatch) LIST="${REQUESTED:-all}" ;;
             schedule)
               case "$SCHEDULE" in
-                '0 5 * * *') LIST="news" ;;
-                '0 6 * * 1') LIST="nuprc,nosdra,nmdpra,rigs,disclosures" ;;
-                '0 7 1 * *') LIST="assets,annual" ;;
-                *)           LIST="" ;;
+                '0 5 * * *')  LIST="news" ;;
+                '0 6 * * 1')  LIST="nuprc,nosdra,nmdpra,rigs,disclosures" ;;
+                '0 7 1 * *')  LIST="assets,annual" ;;
+                '0 7 15 * *') LIST="research" ;;
+                *)            LIST="" ;;
               esac ;;
           esac
           echo "Collectors: $LIST"
