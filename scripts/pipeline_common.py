@@ -523,6 +523,9 @@ def _normalise_dates(data: dict) -> None:
             _normalise_dates(v)
 
 
+SMALL_BATCH = {"assets": 25, "asset_partners": 50, "evacuation_route": 25, "asset_production": 100}
+
+
 def post_staging(target_table: str, items: list, collector: str, attempts: int = 3) -> int:
     """items: [{"proposed_data": {...}, "source_url": str, "dedupe_key": str}]"""
     if not items:
@@ -543,11 +546,15 @@ def post_staging(target_table: str, items: list, collector: str, attempts: int =
         return len(payload)
 
     headers = {"Content-Type": "application/json", "x-ingestion-key": INGESTION_SECRET_KEY}
-    for start in range(0, len(payload), 500):
-        chunk = payload[start:start + 500]
+    # Smaller batches for record types the portal does more work on (each register record is matched
+    # against the current asset). If the portal still times out, the batch is halved and retried.
+    size = SMALL_BATCH.get(target_table, 500)
+    queue = [payload[i:i + size] for i in range(0, len(payload), size)]
+    while queue:
+        chunk = queue.pop(0)
         for attempt in range(1, attempts + 1):
             try:
-                r = SESSION.post(APP_INGESTION_URL, json=chunk, headers=headers, timeout=60)
+                r = SESSION.post(APP_INGESTION_URL, json=chunk, headers=headers, timeout=120)
             except requests.RequestException as e:
                 log.warning(f"Network error posting to staging: {e}")
             else:
@@ -558,6 +565,12 @@ def post_staging(target_table: str, items: list, collector: str, attempts: int =
                     continue  # retry immediately with adjusted field types
                 if 400 <= r.status_code < 500 and r.status_code != 429:
                     raise RuntimeError(f"Staging rejected '{target_table}' (HTTP {r.status_code}): {r.text[:500]}")
+                slow = r.status_code in (500, 502, 503, 504) and "timeout" in r.text.lower() or r.status_code == 504
+                if slow and len(chunk) > 5:
+                    half = len(chunk) // 2
+                    log.warning(f"Portal timed out on {len(chunk)} '{target_table}' record(s); retrying in batches of {half}.")
+                    queue[:0] = [chunk[:half], chunk[half:]]
+                    break
                 log.warning(f"Staging returned HTTP {r.status_code}: {r.text[:300]}")
             time.sleep(2 ** attempt)
         else:
