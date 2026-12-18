@@ -31,7 +31,7 @@ COLLECTOR = "research"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 STATUSES = ["producing", "development", "exploration", "shut_in", "relinquished", "revoked", "under_conversion"]
-KINDS = ["status", "operator", "partner", "field", "export_point", "production", "event"]
+KINDS = ["status", "operator", "partner", "field", "export_point", "production", "event", "licence_dates", "crude"]
 
 RECORD_TOOL = {
     "name": "record_block_research",
@@ -53,6 +53,10 @@ RECORD_TOOL = {
                 "oil_value": {"type": ["number", "null"]}, "oil_unit": {"type": ["string", "null"]},
                 "gas_value": {"type": ["number", "null"]}, "gas_unit": {"type": ["string", "null"]},
                 "event_date": {"type": ["string", "null"]},
+                "effective_date": {"type": ["string", "null"], "description": "For a partner change: the date it took effect."},
+                "award_date": {"type": ["string", "null"]}, "expiry_date": {"type": ["string", "null"]},
+                "crude_grade": {"type": ["string", "null"], "description": "Crude blend name, e.g. 'Bonny Light'."},
+                "export_stream": {"type": ["string", "null"], "description": "The export stream/terminal blend it is sold as."},
                 "detail": {"type": "string", "description": "One plain sentence stating the fact."},
                 "source_url": {"type": "string", "description": "The page the quote is from."},
                 "source_title": {"type": ["string", "null"]},
@@ -129,7 +133,7 @@ def research_block(title: str, fields: list, cfg: dict):
     prompt = (f"Research Nigerian oil and gas licence {title}.{names} Find, with sources: its current status "
               f"(producing, development, exploration, shut-in, relinquished, revoked or under conversion), operator, "
               f"partners and their percentage interests, field names, the terminal or FPSO its crude is exported "
-              f"through, recent production figures with their period, and notable events in the last two years "
+              f"through, the crude grade or blend it is sold as, the licence award and expiry (or renewal) dates, recent production figures with their period, for any partner change the date it took effect, and notable events in the last two years "
               f"(awards, renewals, divestments, first oil, shutdowns). Today is {date.today().isoformat()}.")
     messages = [{"role": "user", "content": prompt}]
     citations, used, result = {}, 0, None
@@ -231,7 +235,8 @@ def to_items(title: str, facts: list, run_month: str) -> dict:
             if pct is not None and not 0 <= float(pct) <= 100:
                 continue
             item = ("asset_partners", {**base, "company": f["company"].strip(), "interest_pct": pct,
-                                       "is_operator": k == "operator", "as_of": f.get("published_date")},
+                                       "is_operator": k == "operator", "as_of": f.get("published_date"),
+                                       "effective_from": pc.normalise_date(f["effective_date"]) if f.get("effective_date") else None},
                     (company_key(f["company"]), pct, k))
         elif k == "field" and f.get("field_name"):
             item = ("asset_alias", {**base, "alias": f["field_name"].strip(), "alias_type": "field", "ambiguous": False,
@@ -258,6 +263,16 @@ def to_items(title: str, facts: list, run_month: str) -> dict:
                                          "values_as_printed": {x: f.get(x) for x in ("oil_value", "oil_unit", "gas_value", "gas_unit") if f.get(x) is not None},
                                          "conversion_notes": "; ".join(n for n in (on, gn, note) if n) or None},
                     (start, end, oil, gas))
+        elif k == "licence_dates" and (f.get("award_date") or f.get("expiry_date")):
+            dates = {x: pc.normalise_date(f[x]) for x in ("award_date", "expiry_date") if f.get(x)}
+            dates = {x: v for x, v in dates.items() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v))}
+            if dates:
+                item = ("assets", {**base, "fields": dates, "as_of": f.get("published_date"),
+                                   "null_means": "not stated; keep current value"}, tuple(sorted(dates.items())))
+        elif k == "crude" and (f.get("crude_grade") or f.get("export_stream")):
+            crude = {x: f[x].strip() for x in ("crude_grade", "export_stream") if f.get(x)}
+            item = ("assets", {**base, "fields": crude, "as_of": f.get("published_date"),
+                               "null_means": "not stated; keep current value"}, tuple(sorted(crude.items())))
         elif k == "event":
             item = ("asset_fact", {**base, "fact_type": "other", "published_at": f.get("event_date") or f.get("published_date")},
                     (pc._norm(f["quote"])[:120],))
