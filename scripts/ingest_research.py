@@ -281,7 +281,16 @@ def main() -> int:
     if not pc.check_env():
         return 1
     cfg = pc.load_config().get("research") or {}
-    blocks = blocks_in_scope(cfg)[: int(cfg.get("max_blocks_per_run", 11))]
+    all_blocks = blocks_in_scope(cfg)
+    per_run = int(cfg.get("max_blocks_per_run", 11))
+    if cfg.get("rotate") and len(all_blocks) > per_run:
+        # Each week takes the next batch, so every block gets researched in turn and then the cycle repeats.
+        week = date.today().toordinal() // 7
+        start = (week * per_run) % len(all_blocks)
+        blocks = (all_blocks[start:] + all_blocks[:start])[:per_run]
+        log.info(f"Rotating through {len(all_blocks)} blocks: this run starts at #{start + 1}")
+    else:
+        blocks = all_blocks[:per_run]
     fields = known_names()
     cap = int(cfg.get("max_searches_per_run", 60))
     log.info(f"Researching {len(blocks)} block(s); search cap {cap} per run "

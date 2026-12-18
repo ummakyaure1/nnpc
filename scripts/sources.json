@@ -382,12 +382,12 @@
     ]
   },
   "research": {
-    "_note": "AI web research with sources. Costs: $10 per 1,000 searches (1 cent each) plus AI usage. scope: 'pilots' (11 pilot blocks) or 'all' (every mapped block); or list 'titles' explicitly.",
-    "scope": "pilots",
+    "_note": "AI web research with sources. Costs: $10 per 1,000 searches (1 cent each) plus AI usage. scope: 'pilots', 'all' (every mapped block) or list 'titles'. rotate: true = each weekly run takes the next batch of blocks.",
+    "scope": "all",
     "titles": [],
-    "max_blocks_per_run": 11,
+    "max_blocks_per_run": 25,
     "max_searches_per_block": 5,
-    "max_searches_per_run": 60,
+    "max_searches_per_run": 130,
     "web_search_tool": "web_search_20250305",
     "blocked_domains": [
       "linkedin.com",
@@ -400,6 +400,7 @@
       "tiktok.com",
       "youtube.com",
       "pinterest.com"
-    ]
+    ],
+    "rotate": true
   }
 }
