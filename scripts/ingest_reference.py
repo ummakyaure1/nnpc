@@ -209,7 +209,10 @@ def detail_items(path, src, rel) -> list:
             data = {"title_number": title, "is_target_asset": title in pc.TARGET_ASSETS, "fields": fields,
                     "null_means": "not stated; keep current value", "evidence": r.get("note"),
                     "file": rel, "source": src, "source_name": src.get("publisher"),
-                    "suggested_grade": "B" if src.get("licensed") else "A", "licensed": bool(src.get("licensed"))}
+                    "suggested_grade": (r.get("grade") or "").strip().upper() or ("B" if src.get("licensed") else "A"),
+                    "licensed": bool(src.get("licensed"))}
+            if (r.get("grade") or "").strip().upper() == "C":
+                data["basis"] = "estimate"
             items.append({"proposed_data": data, "source_url": src.get("url"),
                           "dedupe_key": pc.make_key("asset_detail", title, sorted(fields.items()), rel)})
     return items

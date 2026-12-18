@@ -31,7 +31,7 @@ COLLECTOR = "research"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 STATUSES = ["producing", "development", "exploration", "shut_in", "relinquished", "revoked", "under_conversion"]
-KINDS = ["status", "operator", "partner", "field", "export_point", "production", "event", "licence_dates", "crude"]
+KINDS = ["status", "operator", "partner", "field", "export_point", "production", "event", "licence_dates", "crude", "terrain", "contract"]
 
 RECORD_TOOL = {
     "name": "record_block_research",
@@ -55,6 +55,8 @@ RECORD_TOOL = {
                 "event_date": {"type": ["string", "null"]},
                 "effective_date": {"type": ["string", "null"], "description": "For a partner change: the date it took effect."},
                 "award_date": {"type": ["string", "null"]}, "expiry_date": {"type": ["string", "null"]},
+                "terrain": {"type": ["string", "null"], "enum": ["onshore", "swamp", "shallow_offshore", "deep_offshore", "frontier_inland", None]},
+                "contract_type": {"type": ["string", "null"], "enum": ["JV", "PSC", "service_contract", "sole_risk", "marginal_field", None]},
                 "crude_grade": {"type": ["string", "null"], "description": "Crude blend name, e.g. 'Bonny Light'."},
                 "export_stream": {"type": ["string", "null"], "description": "The export stream/terminal blend it is sold as."},
                 "detail": {"type": "string", "description": "One plain sentence stating the fact."},
@@ -133,7 +135,7 @@ def research_block(title: str, fields: list, cfg: dict):
     prompt = (f"Research Nigerian oil and gas licence {title}.{names} Find, with sources: its current status "
               f"(producing, development, exploration, shut-in, relinquished, revoked or under conversion), operator, "
               f"partners and their percentage interests, field names, the terminal or FPSO its crude is exported "
-              f"through, the crude grade or blend it is sold as, the licence award and expiry (or renewal) dates, recent production figures with their period, for any partner change the date it took effect, and notable events in the last two years "
+              f"through, its terrain (onshore, swamp, shallow offshore, deep offshore or inland frontier basin), its contract type (joint venture, production sharing contract, service contract, sole risk or marginal field), the crude grade or blend it is sold as, the licence award and expiry (or renewal) dates, recent production figures with their period, for any partner change the date it took effect, and notable events in the last two years "
               f"(awards, renewals, divestments, first oil, shutdowns). Today is {date.today().isoformat()}.")
     messages = [{"role": "user", "content": prompt}]
     citations, used, result = {}, 0, None
@@ -269,6 +271,10 @@ def to_items(title: str, facts: list, run_month: str) -> dict:
             if dates:
                 item = ("assets", {**base, "fields": dates, "as_of": f.get("published_date"),
                                    "null_means": "not stated; keep current value"}, tuple(sorted(dates.items())))
+        elif k in ("terrain", "contract") and f.get("terrain" if k == "terrain" else "contract_type"):
+            key = "terrain" if k == "terrain" else "contract_type"
+            item = ("assets", {**base, "fields": {key: f[key]}, "as_of": f.get("published_date"),
+                               "null_means": "not stated; keep current value"}, (key, f[key]))
         elif k == "crude" and (f.get("crude_grade") or f.get("export_stream")):
             crude = {x: f[x].strip() for x in ("crude_grade", "export_stream") if f.get(x)}
             item = ("assets", {**base, "fields": crude, "as_of": f.get("published_date"),
